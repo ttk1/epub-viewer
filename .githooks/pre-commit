@@ -1,0 +1,4 @@
+#!/bin/sh
+# ステージした差分に、秘密情報・個人情報・ローカル環境の情報・管理外のファイル・大きいファイルが入っていないかを見る。
+# 有効にする（クローンごとに 1 回）: git config core.hooksPath .githooks
+exec sh "$(git rev-parse --show-toplevel)/scripts/check-secrets.sh" --staged

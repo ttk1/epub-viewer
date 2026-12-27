@@ -1,0 +1,3 @@
+#!/bin/sh
+# コミットメッセージに、秘密情報・個人情報・ローカル環境の情報が入っていないかを見る。
+exec sh "$(git rev-parse --show-toplevel)/scripts/check-secrets.sh" --message "$1"
