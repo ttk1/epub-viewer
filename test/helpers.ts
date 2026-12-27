@@ -40,15 +40,8 @@ export async function click(page: Page, x: number, y: number): Promise<void> {
   await page.waitForTimeout(AFTER_INPUT)
 }
 
-/** The messages of the alert() dialogs from now on: the app shows the errors of the viewer with them. */
-export function collectAlerts(page: Page): string[] {
-  const messages: string[] = []
-  page.on('dialog', (dialog) => {
-    messages.push(dialog.message())
-    void dialog.dismiss()
-  })
-  return messages
-}
+/** Where the app says what went wrong, e.g. the errors of the viewer. Empty until then. */
+export const notice = (page: Page) => page.locator('#notice')
 export async function openSettings(page: Page): Promise<void> {
   if ((await page.locator('.settings[open]').count()) === 0) await page.locator('.settings summary').click()
 }

@@ -9,6 +9,8 @@
   </head>
   <body>
     <div id="reader"></div>
-    <p id="placeholder">EPUB ファイルを開くか、ここにドラッグ＆ドロップしてください</p>
+    <button id="placeholder" type="button" hidden>EPUB ファイルを選ぶ<small>ここにドラッグ＆ドロップしても開けます</small></button>
+    <input id="file" type="file" accept=".epub,application/epub+zip" hidden />
+    <div id="notice" role="alert"></div>
   </body>
 </html>

@@ -2,7 +2,75 @@
 import { expect, test, type Frame } from '@playwright/test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { content, heading, pixel, press } from './helpers.ts'
+import { content, heading, notice, pixel, press } from './helpers.ts'
+
+test('the app opens a file chosen with the keyboard, from the toolbar and from the middle of the page', async ({ page }) => {
+  await page.goto('/app/')
+  const button = page.getByRole('button', { name: '開く', exact: true })
+  const placeholder = page.getByRole('button', { name: 'EPUB ファイルを選ぶ' })
+  const choose = async (key: string, file: string) => {
+    const chooser = page.waitForEvent('filechooser')
+    await press(page, key)
+    await (await chooser).setFiles(`samples/${file}`)
+  }
+  await placeholder.focus()
+  await choose('Space', 'episode-1.epub')
+  await expect.poll(() => heading(page)).toBe('第1話　サンプル')
+  await expect(placeholder).toBeHidden()
+  await button.focus()
+  await choose('Enter', 'episode-2.epub')
+  await expect.poll(() => heading(page)).toBe('第2話　サンプル')
+})
+
+test('a menu opened before a book is not covered by the button in the middle of the page', async ({ page }) => {
+  await page.goto('/app/')
+  const placeholder = page.getByRole('button', { name: 'EPUB ファイルを選ぶ' })
+  await expect(placeholder).toBeVisible()
+  await page.locator('.settings summary').click()
+  await expect(placeholder).toBeHidden()
+  await press(page, 'Escape')
+  await expect(placeholder).toBeVisible()
+})
+
+test('the app says what went wrong on the page, and goes on', async ({ page }) => {
+  await page.goto('/app/?url=/samples/none.epub')
+  await expect(notice(page)).toContainText('EPUB を開けませんでした')
+  await expect(page.getByRole('button', { name: 'EPUB ファイルを選ぶ' })).toBeVisible() // nothing was opened
+  await page.getByRole('button', { name: '閉じる' }).focus()
+  await press(page, 'Enter')
+  await expect(notice(page)).toBeEmpty()
+  await expect(page.getByRole('button', { name: 'EPUB ファイルを選ぶ' })).toBeFocused()
+
+  const input = page.locator('input[type=file]')
+  const broken = { name: 'broken.epub', mimeType: 'application/epub+zip', buffer: Buffer.from('not a book') }
+  await input.setInputFiles(broken)
+  await expect(notice(page)).toContainText('EPUB を開けませんでした')
+  await input.setInputFiles('samples/episode-1.epub')
+  await expect.poll(() => heading(page)).toBe('第1話　サンプル')
+  await expect(notice(page)).toBeEmpty() // a book that opens takes the message away
+  await input.setInputFiles(broken)
+  await expect(notice(page)).toContainText('EPUB を開けませんでした')
+  await expect(page.getByRole('button', { name: 'EPUB ファイルを選ぶ' })).toBeHidden() // the book is still there
+})
+
+test('a file that fails after another one has been opened is not reported over that one', async ({ page }) => {
+  let fail!: () => void
+  const failed = new Promise<void>((resolve) => (fail = resolve))
+  const slow = (url: URL) => url.pathname.endsWith('/slow.epub') // not the page, which has the name in its query
+  await page.route(slow, async (route) => {
+    await failed
+    await route.fulfill({ status: 500 })
+  })
+  await page.goto('/app/?url=/samples/slow.epub')
+  await page.locator('input[type=file]').setInputFiles('samples/episode-1.epub')
+  await expect.poll(() => heading(page)).toBe('第1話　サンプル')
+  const response = page.waitForResponse((response) => slow(new URL(response.url())))
+  fail()
+  await response
+  await page.waitForTimeout(300)
+  await expect(notice(page)).toBeEmpty()
+  await expect(page).toHaveTitle('連載サンプル')
+})
 
 test('the app opens a file dropped on the page, before and after a book is open', async ({ page }) => {
   // The page is a document inside an iframe, so the drop happens there, with a File made there.
@@ -119,8 +187,11 @@ test('series example opens the next / previous episode at the book boundaries', 
   await expect.poll(() => heading(page)).toBe('第2話　サンプル')
   await expect(page.locator('iframe')).toBeVisible() // key presses are ignored while loading
 
-  // Going back opens the previous episode at its last page.
-  await press(page, 'ArrowRight')
+  // Going back opens the previous episode. More than one press where the machine is slow: the last
+  // one above may have come when the episode was there already, and have turned a page of it.
+  for (let i = 0; i < 3 && !(await status.textContent())?.includes('1 / 3'); i++) {
+    await press(page, 'ArrowRight')
+  }
   await expect(status).toHaveText(/1 \/ 3 話/)
   await expect.poll(() => heading(page)).toBe('第1話　サンプル')
   await expect(page.locator('iframe')).toBeVisible()

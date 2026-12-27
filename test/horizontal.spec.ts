@@ -1,6 +1,6 @@
 // Horizontal text in the standalone app: an EPUB 2 book with broken and hostile content.
 import { expect, test } from '@playwright/test'
-import { content, evaluate, heading, pageCount, press, click, collectAlerts, openSettings, setting, chooseChapter } from './helpers.ts'
+import { content, evaluate, heading, pageCount, press, click, notice, openSettings, setting, chooseChapter } from './helpers.ts'
 
 test.describe('general EPUB 2 (horizontal)', () => {
   test.beforeEach(async ({ page }) => {
@@ -193,12 +193,11 @@ test.describe('general EPUB 2 (horizontal)', () => {
   })
 
   test('reports a section that fails to load through the error event', async ({ page }) => {
-    const alerts = collectAlerts(page)
     await chooseChapter(page, 'Section 2.1') // the second half of chapter 2
     await expect.poll(() => heading(page)).toBe('Chapter 2')
     // Past the last page of chapter 2 comes a spine item that is missing from the archive.
-    for (let i = 0; i < 100 && !alerts.length; i++) await press(page, 'ArrowRight')
-    expect(alerts[0]).toContain('missing.xhtml')
+    for (let i = 0; i < 100 && !(await notice(page).textContent()); i++) await press(page, 'ArrowRight')
+    await expect(notice(page)).toContainText('missing.xhtml')
 
     // The viewer stays on the last page and keeps working.
     const last = await page.locator('.progress').textContent()
@@ -207,7 +206,6 @@ test.describe('general EPUB 2 (horizontal)', () => {
   })
 
   test('a navigation that fails does not cancel the one before it', async ({ page }) => {
-    const alerts = collectAlerts(page)
     await chooseChapter(page, 'Chapter 2')
     await expect.poll(() => heading(page)).toBe('Chapter 2')
     // Chapter 1 from the table of contents, and before it is shown, a link to a missing file.
@@ -216,7 +214,7 @@ test.describe('general EPUB 2 (horizontal)', () => {
       document.querySelector('iframe')!.contentDocument!.getElementById('to-missing')!.click()
     })
     await expect.poll(() => heading(page)).toBe('Chapter 1')
-    expect(alerts[0]).toContain('missing.xhtml')
+    await expect(notice(page)).toContainText('missing.xhtml')
     await press(page, 'ArrowRight') // and the viewer keeps working
     await expect(page.locator('.progress')).toHaveText(/^2 \//)
   })

@@ -42,8 +42,8 @@ em.emphasis-dots {
 	-epub-text-emphasis-style: sesame;
 }`
 
-/** A plain single-color PNG, standing in for an illustration. */
-function png(width, height, [r, g, b]) {
+/** A PNG of a single color, standing in for an illustration, with rectangles `[x, y, width, height, color]` drawn on it. */
+function png(width, height, color, rectangles = []) {
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type), data])
     const out = Buffer.alloc(body.length + 8)
@@ -56,8 +56,13 @@ function png(width, height, [r, g, b]) {
   header.writeUInt32BE(width, 0)
   header.writeUInt32BE(height, 4)
   header.set([8, 2], 8) // 8 bits per channel, RGB
-  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, Buffer.from([r, g, b]))])
-  const pixels = deflateSync(Buffer.concat(Array.from({ length: height }, () => row)))
+  const row = (y) => {
+    const out = Buffer.alloc(1 + width * 3) // the first byte: no filter
+    out.fill(Buffer.from(color), 1)
+    for (const [left, top, w, h, fill] of rectangles) if (y >= top && y < top + h) out.fill(Buffer.from(fill), 1 + left * 3, 1 + (left + w) * 3)
+    return out
+  }
+  const pixels = deflateSync(Buffer.concat(Array.from({ length: height }, (_, y) => row(y))))
   return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', header), chunk('IDAT', pixels), chunk('IEND', Buffer.alloc(0))])
 }
 // Portrait, and larger than a page, like the illustrations of web novels.
@@ -169,9 +174,26 @@ const episode = (n) => ({
 
 // ---- fixed layout (manga) ----
 
+/** The image of page `i`: a cover, then pages of panels, each with a color of its own. */
+function mangaPage(i) {
+  const color = [[58, 86, 118], [116, 92, 128], [74, 112, 100], [150, 104, 82], [88, 98, 112]][i % 5]
+  const tint = (amount) => color.map((c) => Math.round(255 - (255 - c) * amount))
+  if (i === 0) return png(600, 900, color, [[60, 110, 480, 160, [255, 255, 255]], [60, 320, 480, 470, tint(0.6)]])
+  const layouts = [
+    [[40, 40, 520, 250], [310, 310, 250, 260], [40, 310, 250, 260], [40, 590, 520, 270]],
+    [[330, 40, 230, 380], [40, 40, 270, 380], [40, 440, 520, 420]],
+    [[40, 40, 520, 180], [40, 240, 520, 340], [310, 600, 250, 260], [40, 600, 250, 260]],
+  ]
+  const panels = layouts[(i - 1) % layouts.length].flatMap(([x, y, w, h], n) => [
+    [x, y, w, h, [40, 40, 40]], // the border
+    [x + 3, y + 3, w - 6, h - 6, tint([0.25, 0.6, 0.4, 0.8][(n + i) % 4])],
+  ])
+  return png(600, 900, [252, 252, 250], panels)
+}
+
 /** Pages of 600 × 900, each a single image, read from right to left. The book says which side each page is on. */
 function fixedEpub(title, sides, svg = false) {
-  const pages = sides.map((side, i) => ({ id: `p${i + 1}`, side, image: png(600, 900, [(40 * i) % 256, 120, 255 - ((40 * i) % 256)]) }))
+  const pages = sides.map((side, i) => ({ id: `p${i + 1}`, side, image: mangaPage(i) }))
   const opf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" xml:lang="ja" unique-identifier="id">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">

@@ -11,17 +11,26 @@ const INDEX = `<!doctype html>
     <title>epub-viewer デモ</title>
     <style>
       :root { color-scheme: light dark; } /* dark where the OS is: the colors are those of the browser */
-      body { max-width: 32em; margin: 3em auto; padding: 0 1em; font: 16px/1.8 system-ui, sans-serif; }
+      body { max-width: 34em; margin: 0 auto; padding: 12vh 20px 40px; font: 16px/1.7 system-ui, sans-serif; }
+      h1 { margin: 0; font-size: 26px; line-height: 1.3; }
+      p { margin: 8px 0 28px; }
+      ul { margin: 0 0 28px; padding: 0; border-top: 1px solid rgb(128 128 128 / 0.35); list-style: none; }
+      li { border-bottom: 1px solid rgb(128 128 128 / 0.35); }
+      li a { display: block; padding: 16px 12px; color: inherit; font-weight: 600; text-decoration: none; }
+      li a:hover { background: rgb(128 128 128 / 0.12); }
+      li small { display: block; font-size: 14px; font-weight: 400; opacity: 0.8; }
+      a:focus-visible { outline: 2px solid; outline-offset: 2px; }
     </style>
   </head>
   <body>
-    <h1>epub-viewer デモ</h1>
+    <h1>epub-viewer</h1>
+    <p>ブラウザで動く EPUB ビューアのデモです。</p>
     <ul>
-      <li><a href="app/?url=../samples/novel.epub">縦書きの小説</a></li>
-      <li><a href="app/?url=../samples/fixed.epub">漫画（固定レイアウト）</a></li>
-      <li><a href="app/">手元の EPUB を開く</a>（ファイルはブラウザの中で読み込むだけで、どこにも送信しません）</li>
+      <li><a href="app/?url=../samples/novel.epub">縦書きの小説<small>ルビ、傍点、縦中横、目次、挿絵</small></a></li>
+      <li><a href="app/?url=../samples/fixed.epub">漫画<small>固定レイアウト、右開きの見開き</small></a></li>
+      <li><a href="app/">手元の EPUB を開く<small>ブラウザの中だけで読み、どこにも送信しません</small></a></li>
     </ul>
-    <p><a href="https://github.com/ttk1/epub-viewer">使い方とソース</a></p>
+    <a href="https://github.com/ttk1/epub-viewer">使い方とソース（GitHub）</a>
   </body>
 </html>
 `
