@@ -118,7 +118,7 @@ export class EpubViewer extends EventTarget {
   #page = 0
   /** The text that the page began with before the re-layouts since the last navigation. */
   #anchor?: Range
-  /** Where in the section to go once the container, which is hidden, is shown: there are no pages before (see #place). */
+  /** Where in the section to go, while it is not split into pages yet: until the container, which is hidden, is shown (see #place). */
   #pending?: Place
 
   // Navigations (see #display) overlap, as they wait for files to load.
@@ -128,11 +128,15 @@ export class EpubViewer extends EventTarget {
   #committed = 0
   /** The latest navigation is under way: page turns by the user are ignored meanwhile. */
   #busy = false
+  /** Settled when that one has ended. */
+  #latest: Promise<void> = Promise.resolve()
   /** The frame shown has been emptied, as the book took it elsewhere (see #loadFrame): there is nothing to lay out. */
   #emptied = false
   /** Settled by destroy(), for those who wait for frames that will not load any more. */
   #end!: () => void
   readonly #destroyed = new Promise<void>((resolve) => (this.#end = resolve))
+  /** The state of the book whose page is on the screen, while the first page of another one is loading (see open()). */
+  #before?: { book?: Book; index: number; shown: number[]; pending?: Place }
 
   /** `container` must have a size (e.g. width/height set by CSS); the viewer fills it. */
   constructor(container: HTMLElement, options: Partial<ViewerOptions> = {}) {
@@ -170,14 +174,19 @@ export class EpubViewer extends EventTarget {
 
   /** Current position, to be saved and passed to `open()` / `goTo()` later. */
   get location(): BookLocation | undefined {
-    return this.#index < 0 ? undefined : { index: this.#index, progress: this.#page / this.#pagination.pages }
+    if (this.#index < 0) return undefined
+    // There are no pages yet while the container is hidden: the place to go to once it is shown.
+    const progress = this.#pending ? (this.#pending.progress ?? this.#pending.reach ?? 0) : this.#page / this.#pagination.pages
+    return { index: this.#index, progress }
   }
 
   /** Shows `book` at `target`, or at the beginning. The Book shown before is not destroyed. */
   async open(book: Book, target?: BookTarget): Promise<void> {
     // e.g. a book of SVG documents only, which are not shown. The book shown before stays.
     if (!book.sections.length) throw new Error('The book has nothing to show: no XHTML or HTML documents in its spine')
-    const before = { book: this.#book, index: this.#index, shown: this.#shown, pending: this.#pending }
+    // Not when the book before this one has not come to the screen either: the page there is still
+    // that of the one before it.
+    if (this.#index >= 0) this.#before = { book: this.#book, index: this.#index, shown: this.#shown, pending: this.#pending }
     this.#book = book
     this.#index = -1
     this.#shown = []
@@ -189,14 +198,21 @@ export class EpubViewer extends EventTarget {
       await this.goTo(target ?? start)
       // A target that is not in this book, e.g. one saved for an older edition: don't leave the page
       // empty. (Unless another book has been opened meanwhile: that one is not ours to move.)
-      // Nor while another move in this book is under way: that is where the caller wants to be.
-      if (this.#book === book && this.#index < 0 && !this.#busy) await this.goTo(start)
+      // Another move in this book that is under way goes first: that is where the caller wants to be.
+      while (this.#book === book && this.#index < 0 && this.#busy) await this.#latest.catch(() => {})
+      if (this.#book === book && this.#index < 0) await this.goTo(start)
     } catch (error) {
       // Nothing of this book has come to the screen (e.g. its first section cannot be read): the
       // page of the book before is still there, and that book goes on. Left as it is, no page
       // could be turned any more.
       if (this.#book === book && this.#index < 0) {
-        ;[this.#book, this.#index, this.#shown, this.#pending] = [before.book, before.index, before.shown, before.pending]
+        const { book: shownBook, index, shown, pending } = this.#before ?? { index: -1, shown: [] }
+        ;[this.#book, this.#index, this.#shown, this.#pending, this.#before] = [shownBook, index, shown, pending, undefined]
+        // Moves in the book that failed give up, too.
+        this.#committed = ++this.#navigation
+        this.#busy = false
+        // Changes of the size and of the options have been passed over meanwhile.
+        this.#relayout()
       }
       throw error
     }
@@ -206,7 +222,8 @@ export class EpubViewer extends EventTarget {
   async goTo(target: BookTarget): Promise<void> {
     if (typeof target === 'string') {
       const [path, fragment] = target.split('#')
-      const index = this.#book?.sections.findIndex((s) => s.href === path) ?? -1
+      const href = path.normalize('NFC') // as in the sections: see resolvePath()
+      const index = this.#book?.sections.findIndex((s) => s.href === href) ?? -1
       if (index >= 0) await this.#display(index, { fragment })
     } else if ('fraction' in target) {
       await this.#seek(target.fraction)
@@ -244,6 +261,7 @@ export class EpubViewer extends EventTarget {
     this.#committed = ++this.#navigation
     this.#book = undefined
     this.#index = -1
+    this.#before = undefined
     this.#resizeObserver.disconnect()
     this.#input.destroy()
     this.#stage.remove()
@@ -389,7 +407,11 @@ export class EpubViewer extends EventTarget {
   async #turn(step: 1 | -1): Promise<void> {
     if (!this.#book || this.#busy || this.#index < 0 || this.#pending) return
     const page = this.#page + step
-    if (page >= 0 && page < this.#pagination.pages) return this.#showPage(page)
+    if (page >= 0 && page < this.#pagination.pages) {
+      // A navigation like any other: one asked for earlier, and still loading (a later one has failed), gives up.
+      this.#committed = ++this.#navigation
+      return this.#showPage(page)
+    }
     const index = this.#neighbor(step)
     if (index !== undefined) return this.#display(index, { progress: step > 0 ? 0 : 1 })
     this.dispatchEvent(new Event(step > 0 ? 'bookend' : 'bookstart'))
@@ -401,7 +423,6 @@ export class EpubViewer extends EventTarget {
     const part = Math.min(Math.max(fraction, 0), 1)
     // A page ends at (page + 1) / pages; the small amounts make up for rounding errors, which
     // would lead to the page after the one that reported the fraction.
-    if (this.#fixed) return this.#display(Math.max(0, Math.ceil(part * sizes.length - 1e-6) - 1), {})
     // The section that this much of the book (in bytes) ends in, and how far into it.
     const total = sizes.reduce((a, b) => a + b, 0)
     let rest = part * total
@@ -411,17 +432,22 @@ export class EpubViewer extends EventTarget {
     await this.#display(index, { reach: sizes[index] ? rest / sizes[index] : 0 })
   }
 
-  /** The sizes of the sections as they count for the progress through the book: nothing for those outside of the reading order (linear="no"). */
+  /**
+   * The sizes of the sections as they count for the progress through the book: nothing for those
+   * outside of the reading order (linear="no"), and in a fixed-layout book, the same for every page.
+   */
   #sizes(): number[] {
-    return (this.#book?.sections ?? []).map((section) => (section.linear || this.#fixed ? section.size : 0))
+    return (this.#book?.sections ?? []).map((section) => (!section.linear ? 0 : this.#fixed ? 1 : section.size))
   }
 
-  /** Shows a section, at a place in it. */
+  /** Shows a section, at a place in it. Does nothing if there is no such section. */
   async #display(index: number, place: Place): Promise<void> {
     const book = this.#book
-    if (!book?.sections[index]) return
-    const navigation = ++this.#navigation
-    this.#busy = true
+    if (book?.sections[index]) await (this.#latest = this.#navigate(book, index, place, ++this.#navigation))
+  }
+
+  async #navigate(book: Book, index: number, place: Place, navigation: number): Promise<void> {
+    if (navigation === this.#navigation) this.#busy = true
     try {
       // First, while nothing has changed yet: if this throws, the current page, or another
       // navigation that is under way, stays as it is.
@@ -446,15 +472,27 @@ export class EpubViewer extends EventTarget {
           })
           .finally(blocked.stop)
         const superseded = this.#committed !== navigation // by a newer navigation, or by destroy()
-        for (const frame of superseded ? frames : this.#frames) frame.parentElement!.remove()
+        // The room for a spread, or the option for it, may have changed while the pages were loading.
+        const outdated = !superseded && this.#shownWith(index).join() !== indices.join()
+        for (const frame of superseded || outdated ? frames : this.#frames) frame.parentElement!.remove()
         if (superseded || !docs) return
+        // Still the same navigation: as a new one, it would take the place of those asked for meanwhile.
+        if (outdated) return await this.#navigate(book, index, place, navigation)
         this.#frames = frames
         this.#emptied = false
         this.#index = indices[0]
         this.#shown = indices
-        docs.forEach((doc, i) => this.#setup(doc, indices[i]))
+        this.#before = undefined
+        // Kept until the page is shown (by #place): a listener of the sectionload event may open
+        // another book, and if that fails, this one goes on at its place.
+        this.#pending = place
+        for (const [i, doc] of docs.entries()) if (this.#frames === frames && this.#book) this.#setup(doc, indices[i])
+        // A listener of the sectionload event may have moved on by itself, or destroyed the viewer.
+        if (this.#committed !== navigation) return
       }
       this.#place(place)
+      // Likewise for the relocate event.
+      if (this.#committed !== navigation) return
       // What the next page turn leads to is made ready ahead of time (its files are unpacked).
       const next = this.#neighbor(1)
       for (const i of next === undefined ? [] : this.#shownWith(next)) book.getUrl(book.sections[i].href).catch(() => {})
@@ -582,11 +620,13 @@ export class EpubViewer extends EventTarget {
     const doc = this.#frame.contentDocument!
     // Back to the page first: while the container was hidden, the browser may have scrolled the document to its start.
     scrollToPage(doc, this.#pagination, this.#page)
-    const anchor = this.#anchor ?? firstText(doc, this.#pagination)
+    const anchor = this.#anchor ?? firstText(doc, this.#pagination, this.#page)
     const progress = this.#page / this.#pagination.pages
+    const navigation = this.#committed
     this.#layout()
     this.#showPage(anchor ? pageOf(doc, this.#pagination, anchor) : Math.round(progress * this.#pagination.pages))
-    this.#anchor = anchor
+    // Unless a listener of the relocate event has moved on to another page.
+    if (this.#committed === navigation) this.#anchor = anchor
   }
 
   #showPage(page: number): void {
@@ -605,6 +645,11 @@ export class EpubViewer extends EventTarget {
     const doc = e.currentTarget as Document
     // Not while the container is hidden: the browser then scrolls the document to its start, which is not a move.
     if (this.#index < 0 || doc !== this.#frame.contentDocument || !this.#stage.offsetWidth) return
+    // Nor when the frame has another size than the pages: they are about to be laid out anew (see
+    // #relayout). In a window that has grown, the browser cannot scroll as far any more, and has
+    // gone back from the last page by itself.
+    const { width, height } = this.#frame.getBoundingClientRect()
+    if (Math.floor(this.#pagination.vertical ? height : width) !== this.#pagination.pageSize) return
     const page = scrolledPage(doc, this.#pagination)
     // Not a page that is not there: in a document with dir="rtl", the browser scrolls it to the left of its start.
     if (page !== this.#page && page >= 0 && page < this.#pagination.pages) this.#setPage(page)
@@ -615,12 +660,12 @@ export class EpubViewer extends EventTarget {
     this.#page = page
     const sizes = this.#sizes()
     const { pages } = this.#pagination
-    // In a fixed-layout book every section counts as one page; otherwise by the size of the sections.
     const total = sizes.reduce((a, b) => a + b, 0) || 1
-    const before = sizes.slice(0, this.#index).reduce((a, b) => a + b, 0)
-    const fraction = this.#fixed
-      ? (this.#shown[this.#shown.length - 1] + 1) / sizes.length
-      : (before + (sizes[this.#index] * (page + 1)) / pages) / total
+    // The sections up to the last one on the screen, and of that one (a page of a fixed-layout book
+    // is a section of one page) up to the end of the page.
+    const last = this.#shown[this.#shown.length - 1]
+    const before = sizes.slice(0, last).reduce((a, b) => a + b, 0)
+    const fraction = (before + (sizes[last] * (page + 1)) / pages) / total
     const detail: RelocateDetail = { ...this.location!, page, pages, fraction, rtl: this.#rtl, indices: [...this.#shown] }
     this.dispatchEvent(new CustomEvent('relocate', { detail }))
   }

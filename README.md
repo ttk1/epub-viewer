@@ -308,7 +308,7 @@ EPUB を読み込みます。`source` は URL（文字列 / `URL`）、`File` / 
 | --- | --- |
 | `metadata` | `{ identifier, title, creator, language, layout, direction }`。`identifier` は本によっては空。`layout` は `'reflowable'` か `'pre-paginated'`（固定レイアウト）、`direction` はページの進む向き（`'rtl'` = 右開き / `'ltr'`） |
 | `sections` | 読む順のセクション一覧 `{ href, linear, size, spread? }[]`。`linear: false` はページ送りで飛ばされる。固定レイアウトでは 1 セクションが 1 ページで、`spread` は見開きでの位置（`'left'` / `'right'` / `'center'`、本に指定があるときだけ） |
-| `toc` | 目次 `{ label, href, children }[]`（EPUB 3 の nav、なければ EPUB 2 の NCX）。目次のファイルが読めない本では空 |
+| `toc` | 目次 `{ label, href, children }[]`（EPUB 3 の nav、読めないか空なら EPUB 2 の NCX）。目次のファイルが読めない本では空 |
 | `loadCover()` | 表紙画像の `Blob`（なければ `undefined`）を `Promise` で返す。本棚のサムネイルなどに。返すのは画像だけ（ビットマップ画像か SVG）。SVG の表紙（`blob.type` が `image/svg+xml`）を表示するときは、[セキュリティ](#セキュリティ) の注意を読むこと |
 | `getUrl(path)` | アーカイブ内ファイルの URL を `Promise` で返す。画像・スタイル・フォントとして使うためのもの。スクリプトを含みうる種類（SVG など）は `data:` URL、それ以外は blob: URL になる |
 | `destroy()` | 作成した blob: URL を解放する。本を閉じるときに呼ぶ。以後 `getUrl()` は失敗する |
@@ -386,7 +386,8 @@ EPUB を読み込みます。`source` は URL（文字列 / `URL`）、`File` / 
 | `setSettings(changes)` | 設定を変える（例: `reader.setSettings({ theme: 'sepia' })`）。ツールバーで変えたときと同じく表示に反映され、保存される |
 | `setChoices(choices)` | 設定メニューの選択肢を入れ替える（例: ウィンドウの幅に合わせて `reader.setChoices({ margin: [[35, '狭い'], [56, '標準'], [112, '広い']] })`）。引数は `choices` オプションと同じで、渡した設定の選択肢だけが置き換わり、空の配列を渡した設定はメニューから消える（後の呼び出しで戻せる）。変わるのはメニューだけで、設定の値・表示・保存された内容は変わらない: いまの値と同じ選択肢があればそれが選ばれた状態になり、なければどれも選ばれていない状態になる。値も変えるときは `setSettings()` を合わせて呼ぶ（順番はどちらでもよい）。メニューを開いたままでも呼べる |
 | `settings` | 現在の設定 |
-| `toolbar` | ツールバーの要素。独自のボタンやリンクを追加できる（直下に置いた `button` / `select` / `a` / `label` にはツールバーの見た目が、`span` には文字用の余白が付く。作品名の要素は `.title`）。`hidden` にすると隠れ、その分ページが広がる |
+| `toolbar` | ツールバーの要素。独自のボタンやリンクを追加できる（直下に置いた `button` / `select` / `a` / `label` にはツールバーの見た目が、`span` には文字用の余白が付く。作品名の要素は `.title`）。中の部品を横に並べる flex コンテナで、`.title` が残りの幅を取る（並べ方を CSS で変えられる）。`hidden` にすると隠れ、その分ページが広がる（開いているメニューは閉じる） |
+| `menuOpen` | ツールバーのメニュー（目次か表示設定）が開いているか。開いている間はページ送りのキーが働かないので、独自のキー操作も同じように止めるときに使う |
 | `viewer` | 内部の `EpubViewer`。イベントやページ移動に使う |
 | `book` | 表示中の `Book` |
 | `destroy()` | 画面を破棄する（表示中の `Book` も破棄する） |
@@ -398,7 +399,7 @@ TypeScript 用に次の型も export しています: `BookSource`（`openBook()
 ## 対応範囲と制限
 
 - 対応: EPUB 2 / 3 のリフロー型と固定レイアウト（`rendition:layout` が `pre-paginated` の本）、見開き表示、縦書き（`vertical-rl`）と横書き、ルビ、縦中横、目次（nav / NCX）、画像・CSS・フォントなど書籍内のリソース、`-epub-` / `-webkit-` 接頭辞だけで書かれた縦書き・縦中横などの CSS プロパティ
-- 未対応: スワイプ中に指に追従するページのアニメーション、右から左へ書く横書き（アラビア語など）、DRM 付きの EPUB、ZIP64（4GB 超）、書籍内のスクリプト、`<iframe>` / `<object>` / `<embed>` で埋め込まれた文書、本文（spine）に置かれた SVG など XHTML / HTML 以外の文書、XSLT（`<?xml-stylesheet?>`）（スクリプト以降は安全のため常に無効）
+- 未対応: スワイプ中に指に追従するページのアニメーション、右から左へ書く横書き（アラビア語など）、DRM 付きの EPUB、ZIP64（4GB 超）、難読化されたフォント（別のフォントで表示する）、書籍内のスクリプト、`<iframe>` / `<object>` / `<embed>` で埋め込まれた文書、本文（spine）に置かれた SVG など XHTML / HTML 以外の文書、XSLT（`<?xml-stylesheet?>`）（スクリプト以降は安全のため常に無効）
 - 固定レイアウトの見開きは、本が各ページの左右を指定していればそれに従い、指定がなければ最初のページ（表紙）を単独にして残りを 2 ページずつ並べます。ページの大きさは viewport の指定（なければページ内の SVG か画像の大きさ）から決めます。横長のページ（1 枚で見開きになっている絵）も 1 ページとして扱うので、見開きにすると小さくなります
 - ページを読み込む間も前のページを表示したままにし、読み込みが終わってから差し替えます（めくるたびに画面が白くなりません）。次のページのファイルは先に展開しておきます
 - ファイルの途中での改ページの指定（`page-break-before: always` など）は効かず、続けて表示します（章ごとにファイルを分けた本は、ファイルの境目で改ページされます）
@@ -452,7 +453,7 @@ docker compose run --rm node npm run build     # dist/ を生成
 | `.github/workflows/` | テストを通してから、デモを GitHub Pages に公開する |
 | `test/` | Playwright テスト |
 
-設計の考え方、モジュールの構成、開発時のチェックリストは [CLAUDE.md](CLAUDE.md) にまとめています。
+設計の考え方、モジュールの構成、開発時のチェックリストは [CLAUDE.md](CLAUDE.md) に、設計判断の理由は [docs/implementation.md](docs/implementation.md) にまとめています。
 
 ## 作成について
 

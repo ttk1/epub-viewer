@@ -189,16 +189,24 @@ export function pageOf(doc: Document, { vertical, pageSize }: Pagination, target
   return Math.floor((vertical ? rect.top + scroller.scrollTop : rect.left + scroller.scrollLeft) / pageSize)
 }
 
-/** The first character of the page shown: what the reader is at, to be found again after a re-layout. */
-export function firstText(doc: Document, { vertical, pageSize }: Pagination): Range | undefined {
+/**
+ * The first character of `page`: what the reader is at, to be found again after a re-layout. The
+ * page may not be where the document is scrolled to: when the window has grown, the last pages of
+ * the layout before, which is measured here, can no longer be scrolled to.
+ */
+export function firstText(doc: Document, { vertical, pageSize }: Pagination, page: number): Range | undefined {
+  const scroller = doc.scrollingElement!
+  /** Where the page starts, in the coordinates of the boxes. */
+  const pageStart = page * pageSize - (vertical ? scroller.scrollTop : scroller.scrollLeft)
   const range = doc.createRange()
-  // Pages follow each other along the scroll axis, so text on earlier pages ends before 0.
+  // Pages follow each other along the scroll axis, so text on earlier pages ends before the start
+  // of this one.
   // Text that is not rendered (e.g. collapsed white space) has an empty box.
   const reaches = (node: Text, end: number): boolean => {
     range.setStart(node, 0)
     range.setEnd(node, end)
     const rect = range.getBoundingClientRect()
-    return (rect.width > 0 || rect.height > 0) && (vertical ? rect.bottom : rect.right) > 0
+    return (rect.width > 0 || rect.height > 0) && (vertical ? rect.bottom : rect.right) > pageStart
   }
   const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, NodeFilter.SHOW_TEXT)
   for (let node; (node = walker.nextNode() as Text | null); ) {
@@ -214,7 +222,7 @@ export function firstText(doc: Document, { vertical, pageSize }: Pagination): Ra
     range.setEnd(node, low + 1)
     // Text that begins on a later page: the current one has none (e.g. a page with only an image).
     const rect = range.getBoundingClientRect()
-    return (vertical ? rect.top : rect.left) < pageSize ? range : undefined
+    return (vertical ? rect.top : rect.left) < pageStart + pageSize ? range : undefined
   }
   return undefined
 }

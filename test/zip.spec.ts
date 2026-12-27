@@ -12,6 +12,16 @@ test('reads stored and deflated entries', async () => {
   await expect(zip.read('missing')).rejects.toThrow('Not found')
 })
 
+test('finds an entry whose name is written in another way than the reference to it', async () => {
+  // Decomposed characters (from macOS), and "\" between folders (from old tools for Windows).
+  const zip = await ZipReader.open(new Blob([createZip([['か\u3099.txt', 'decomposed'], ['a\\b.txt', 'backslash'], ['x/y.txt', 'exact'], ['x\\y.txt', 'other']])]))
+  for (const [name, text] of [['\u304c.txt', 'decomposed'], ['a/b.txt', 'backslash'], ['x/y.txt', 'exact']]) {
+    expect(zip.has(name)).toBe(true)
+    expect(zip.size(name)).toBe(text.length)
+    expect(await (await zip.read(name)).text()).toBe(text)
+  }
+})
+
 test('rejects non-ZIP data', async () => {
   await expect(ZipReader.open(new Blob(['not a zip']))).rejects.toThrow('Not a ZIP file')
 })

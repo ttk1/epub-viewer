@@ -73,6 +73,34 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/app/')
 })
 
+{
+  // <html> and <head> come before the CSP, and Firefox goes by the CSP at the time that an event
+  // handler is set. The event comes from an animation: the reader only has to look at the page.
+  const on = `onanimationstart="top.document.body.dataset.hacked = '1'"`
+  const style = '<style>head, title { display: block } @keyframes k { from { opacity: 0.5 } to { opacity: 1 } } p, title { animation: k 0.1s }</style>'
+  const html = `<html><head><title>t</title>${style}</head><body>${text}</body></html>`
+  const prefixed = `<h:html xmlns:h="http://www.w3.org/1999/xhtml" ${on}><h:head ${on}><h:title>t</h:title>${style.replace('<', '<h:').replace('</', '</h:')}</h:head><h:body><h:h1>Page</h:h1><h:p>text</h:p></h:body></h:html>`
+  const sources: [name: string, type: 'text/html' | 'application/xhtml+xml', source: string][] = [
+    ['on <html>, HTML', 'text/html', html.replace('<html', `<html ${on}`)],
+    ['on <head>, HTML', 'text/html', html.replace('<head', `<head ${on}`)],
+    ['on <html>, XHTML', 'application/xhtml+xml', xhtml(text, style).replace('<html', `<html ${on}`)],
+    ['on <head>, XHTML', 'application/xhtml+xml', xhtml(text, style).replace('<head', `<head ${on}`)],
+    ['on elements with a prefix', 'application/xhtml+xml', prefixed],
+    ['in capitals', 'text/html', html.replace('<html', `<html ${on.replace('onanimationstart', 'OnAnimationStart')}`)],
+    ['on a second <html>, whose attributes go to the first', 'text/html', html.replace('</h1>', `</h1><html ${on}>`)],
+    ['in XHTML that is not well-formed, read as HTML', 'application/xhtml+xml', xhtml(`${text}<br>`, style).replace('<html', `<html ${on}`)],
+  ]
+  for (const [name, type, source] of sources) {
+    test(`an event handler that is set before the CSP does not run: ${name}`, async ({ page }) => {
+      expect(await open(page, makeBook([['a', source]], `<item id="a" href="a" media-type="${type}"/>`, '<itemref idref="a"/>'))).toBe('')
+      await page.waitForTimeout(500)
+      expect(await page.evaluate(() => document.body.dataset.hacked)).toBeUndefined()
+      await expect(content(page).locator('h1')).toHaveText('Page') // the page is there, without the handler
+      expect(await content(page).evaluate(() => [document.documentElement, document.head].flatMap((el) => el.getAttributeNames()))).not.toContain('onanimationstart')
+    })
+  }
+}
+
 // In an HTML document, <form>, <img>, <embed>, <iframe> and <object> are properties of the document by
 // their names (and <object> by its id), over its own: `doc.documentElement` was the form, and only
 // it was written out, with the CSP inside the body, where it does nothing (Firefox, WebKit).

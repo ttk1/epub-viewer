@@ -116,8 +116,10 @@ export class Input {
   }
 
   #onKeydown = (e: KeyboardEvent): void => {
-    if (!this.#host.options.keyboard || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
-    const target = e.target as Element
+    if (!this.#host.options.keyboard || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
+    // The element itself, also when it is in the shadow root of a component of the app (e.g. a
+    // search field): the target of the event is then the component.
+    const target = (e.composedPath()[0] ?? e.target) as Element
     if (target.closest?.('input, textarea, select, [contenteditable]')) return
     if (e.key === ' ' && target.closest?.('button, summary')) return // Space presses the focused button
     const direction = (
@@ -238,7 +240,10 @@ export class Input {
     if (!this.#host.options.wheel || e.ctrlKey) return // Ctrl + wheel (and trackpad pinch) zooms
     e.preventDefault() // keep the host page from scrolling
     const wheel = this.#wheel
-    const now = performance.now()
+    // When the event happened, not when it gets here: events that had to wait (e.g. for the layout
+    // of a long chapter that the gesture itself has turned to) do not begin a new gesture. The
+    // times of the host page and of the frames are counted from the start of each.
+    const now = (e.view ?? this.#window).performance.timeOrigin + e.timeStamp
     if (now - wheel.last > WHEEL_GESTURE_GAP) Object.assign(wheel, { x: 0, y: 0, turned: false })
     wheel.last = now
     if (wheel.turned) return

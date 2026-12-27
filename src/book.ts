@@ -45,7 +45,8 @@ const CSP =
 /**
  * Resolves `href` relative to the archive path `base`.
  * Returns "path#fragment" inside the archive, or undefined for external URLs (http:, mailto:, data:, ...)
- * and malformed ones.
+ * and malformed ones. The path is in composed characters (NFC), so that the references of a book to one
+ * file are the same, however each is written (が, or か and a mark). The archive finds either: see zip.ts.
  */
 export function resolvePath(href: string, base: string): string | undefined {
   let url
@@ -55,20 +56,25 @@ export function resolvePath(href: string, base: string): string | undefined {
     return undefined
   }
   if (!url.href.startsWith(BASE)) return undefined
-  const path = url.pathname.slice(1) + url.hash
+  // Each on its own: a fragment such as "#100%" does not keep the path from being decoded.
+  return decode(url.pathname.slice(1)).normalize('NFC') + decode(url.hash)
+}
+
+function decode(part: string): string {
   try {
-    return decodeURIComponent(path)
+    return decodeURIComponent(part)
   } catch {
-    return path // malformed escape such as a literal "%" in a file name
+    return part // malformed escape such as a literal "%" in a file name
   }
 }
 
 export async function openBook(source: BookSource): Promise<Book> {
   const zip = await ZipReader.open(await toBlob(source))
-  const readXml = async (path: string) => parseXml(await (await zip.read(path)).text())
+  const readXml = async (path: string) => parseXml(await readText(await zip.read(path)))
 
   const container = await readXml('META-INF/container.xml')
-  const opfPath = first(container, 'rootfile')?.getAttribute('full-path')
+  // With "/" between the folders (old tools for Windows wrote "\"): the other paths are relative to it.
+  const opfPath = first(container, 'rootfile')?.getAttribute('full-path')?.replaceAll('\\', '/')
   if (!opfPath) throw new Error('rootfile not found in META-INF/container.xml')
   const opf = await readXml(opfPath)
 
@@ -87,8 +93,10 @@ export async function openBook(source: BookSource): Promise<Book> {
 
   const sections = all(opf, 'itemref').flatMap((el) => {
     const item = items.get(el.getAttribute('idref') ?? '')
-    // Only (X)HTML: other documents (e.g. SVG) cannot carry the CSP that blocks their scripts.
-    if (!item || !HTML_TYPES.includes(item.type)) return []
+    // Only (X)HTML: other documents (e.g. SVG) cannot carry the CSP that blocks their scripts. By the
+    // name of the file as well: some books give their chapters another type, and these were left out
+    // without a word. (Whatever its type, a section is rewritten as (X)HTML: see #createUrl.)
+    if (!item || !(HTML_TYPES.includes(item.type) || /\.x?html?$/i.test(item.href))) return []
     const spread = el.getAttribute('properties')?.match(/page-spread-(left|right|center)/)?.[1] as Section['spread']
     return [{ href: item.href, linear: el.getAttribute('linear') !== 'no', size: zip.size(item.href), spread }]
   })
@@ -111,9 +119,9 @@ export async function openBook(source: BookSource): Promise<Book> {
   const nav = itemList.find((item) => item.properties.includes('nav'))
   // Where the spine does not name the NCX (it should), the one in the manifest.
   const ncx = items.get(first(opf, 'spine')?.getAttribute('toc') ?? '') ?? itemList.find((item) => item.type === 'application/x-dtbncx+xml')
-  const readToc = async () => (nav ? parseNav(await readXml(nav.href), nav.href) : ncx ? parseNcx(await readXml(ncx.href), ncx.href) : [])
   // A book whose table of contents cannot be read (e.g. its file is missing) can still be read.
-  const toc = await readToc().catch(() => [])
+  let toc = nav ? await readXml(nav.href).then((doc) => parseNav(doc, nav.href), () => []) : []
+  if (!toc.length && ncx) toc = await readXml(ncx.href).then((doc) => parseNcx(doc, ncx.href), () => [])
 
   const coverId = metas.find((el) => el.getAttribute('name') === 'cover')?.getAttribute('content')
   const cover = itemList.find((item) => item.properties.includes('cover-image')) ?? items.get(coverId ?? '')
@@ -193,9 +201,9 @@ export class Book {
     if (this.#documents.has(path) || HTML_TYPES.includes(type)) {
       // A section is rewritten whatever the manifest calls it elsewhere: a file can be listed
       // twice, as a document and as something else. Shown as it is, its scripts would run.
-      blob = await this.#rewriteHtml(await blob.text(), path, HTML_TYPES.includes(type) ? type : HTML_TYPES[0])
+      blob = await this.#rewriteHtml(await readText(blob), path, HTML_TYPES.includes(type) ? type : HTML_TYPES[0])
     } else if (type === 'text/css') {
-      blob = textBlob(await this.#rewriteCss(await blob.text(), path), type)
+      blob = textBlob(await this.#rewriteCss(await readText(blob), path), type)
     } else if (!INERT_TYPES.test(type)) {
       // A blob: URL has the origin of the page. The reader can open any file of the book as a page
       // of its own (e.g. "open image in new tab"), where the scripts of an SVG would run with that
@@ -249,15 +257,17 @@ export class Book {
         el.setAttribute('style', await this.#rewriteCss(el.getAttribute('style')!, path))
       }),
     ])
-    if (type !== 'text/html') return textBlob(new XMLSerializer().serializeToString(doc), type)
-    const html = `<!DOCTYPE html>${doc.documentElement.outerHTML}`
+    // The root element only, without the DOCTYPE of the book (in XHTML, it makes no difference to how
+    // the page is shown). Its system identifier can hold a quote, which WebKit writes out as it is:
+    // what came after it was read as markup, up to another root element, one without the CSP.
+    const html = type === 'text/html' ? `<!DOCTYPE html>${doc.documentElement.outerHTML}` : new XMLSerializer().serializeToString(doc.documentElement)
     // HTML does not always read back as it was written: text or a comment can come back as an
     // element (e.g. a <meta> that takes the page elsewhere). Nothing is shown of a document in
     // which something that protect() removed is there again. Nor of one that does not begin with
     // the CSP, which is all that stops its scripts: looked for in the text itself, as the browser
     // will read it, and not in a document, whose properties a book can replace (see NAMED).
     const safe = BEGINS_WITH_CSP.test(html) && unwanted(parse(type, html)).length === 0
-    return textBlob(safe ? html : `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${CSP}">`, type)
+    return textBlob(safe ? html : `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${CSP}">`, safe ? type : 'text/html')
   }
 
   async #rewriteCss(css: string, path: string): Promise<string> {
@@ -265,15 +275,18 @@ export class Book {
     // the -webkit- ones, which Firefox does not know for vertical text.
     css = css
       .replace(/-(?:epub|webkit)-text-combine\s*:\s*horizontal/g, 'text-combine-upright: all')
+      .replace(/-epub-text-combine-horizontal/g, 'text-combine-upright')
       .replace(/-webkit-writing-mode/g, 'writing-mode')
-      .replace(/-epub-(writing-mode|text-orientation|text-emphasis|word-break|line-break|hyphens)/g, '$1')
-    // No "(" in a URL, and a limit on its length: without them, a long run of "url(" without
+      .replace(/-epub-(writing-mode|text-orientation|text-emphasis|text-align-last|text-underline-position|word-break|line-break|hyphens)/g, '$1')
+    // A URL in quotes goes up to the same quote, on the same line. Without quotes, no "(" in it.
+    // Either way with a limit on its length: without these, a long run of "url(" without
     // an end takes this a time that grows with the square of its length.
     // Nor white space in a URL without quotes (there is none in CSS): a run of spaces could be
     // matched both as the URL and as the space around it, in as many ways as it is long.
-    const pattern = /url\(\s*(?:(['"])([^'"()]{1,4000})\1|([^'"()\s]{1,4000}))\s*\)|@import\s+(['"])([^'"]{1,4000})\4/g
+    const quoted = `"([^"\\n]{1,4000})"|'([^'\\n]{1,4000})'`
+    const pattern = new RegExp(`url\\(\\s*(?:${quoted}|([^'"()\\s]{1,4000}))\\s*\\)|@import\\s*(?:${quoted})`, 'g')
     const urls = await Promise.all(
-      [...css.matchAll(pattern)].map((m) => this.#resolveUrl((m[2] ?? m[3] ?? m[5]).trim(), path)),
+      [...css.matchAll(pattern)].map((m) => this.#resolveUrl(m.slice(1).find((url) => url !== undefined)!.trim(), path)),
     )
     let i = 0
     return css.replace(pattern, (match) => (match.startsWith('@') ? `@import ${cssString(urls[i++])}` : `url(${cssString(urls[i++])})`))
@@ -331,9 +344,32 @@ async function toBlob(source: BookSource): Promise<Blob> {
   return new Blob([source as BlobPart])
 }
 
+/** The text of a file: in UTF-16 where it begins with the byte order mark of that, and in UTF-8 otherwise. */
+async function readText(file: Blob): Promise<string> {
+  const [a, b] = new Uint8Array(await file.slice(0, 2).arrayBuffer())
+  const encoding = a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xfe && b === 0xff ? 'utf-16be' : 'utf-8'
+  return new TextDecoder(encoding).decode(await file.arrayBuffer())
+}
+
 function parseXml(source: string): Document {
-  const doc = new DOMParser().parseFromString(source, 'application/xml')
-  return doc.querySelector('parsererror') ? new DOMParser().parseFromString(source, 'text/html') : doc
+  const parse = (text: string) => {
+    const doc = new DOMParser().parseFromString(text, 'application/xml')
+    return doc.querySelector('parsererror') ? undefined : doc
+  }
+  // The most common mistakes are a "&" that is not escaped (in a title), and the named characters of
+  // HTML (&eacute;). They are mended first: as HTML, the names of the elements are not the same any
+  // more, and most of what the file says is lost.
+  return parse(source) ?? parse(mendEntities(source)) ?? new DOMParser().parseFromString(source, 'text/html')
+}
+
+/** `source` with its named characters of HTML as the characters themselves, and every other "&" that XML does not know escaped. */
+function mendEntities(source: string): string {
+  const unknown = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);)(?:[a-z][a-z\d]*;)?/gi
+  // The HTML parser knows the names: each one that occurs is read once, all in one document.
+  const names = [...new Set(source.match(unknown))]
+  const read = new DOMParser().parseFromString(names.map((name) => `<p>${name.length > 1 ? name : '&amp;'}</p>`).join(''), 'text/html')
+  const mended = new Map([...read.querySelectorAll('p')].map((p, i) => [names[i], p.textContent!.replace(/&/g, '&amp;').replace(/</g, '&lt;')]))
+  return source.replace(unknown, (name) => mended.get(name)!)
 }
 
 /**
@@ -368,7 +404,13 @@ function protect(doc: Document): void {
   let head = doc.documentElement.firstElementChild
   if (!(head instanceof HTMLHeadElement)) {
     head = doc.createElementNS(XHTML, 'head')
-    doc.documentElement.prepend(head)
+  }
+  doc.documentElement.prepend(head) // also before white space and comments: see BEGINS_WITH_CSP
+  // These two come before the CSP all the same. Firefox runs the event handlers in their attributes
+  // (it goes by the CSP at the time that they are set), with nothing for the reader to do: the end
+  // of an animation in the page is an event, too.
+  for (const el of [doc.documentElement, head]) {
+    for (const name of el.getAttributeNames()) if (/^on/i.test(name)) el.removeAttribute(name)
   }
   head.prepend(
     // The viewer's frame needs "allow-scripts" (see viewer.ts), so scripts are blocked by CSP.
@@ -421,8 +463,15 @@ const MAX_DATA_URLS = 32 * 2 ** 20
  * media type of a data: URL.
  */
 const cssString = (text: string) => `"${text.replace(/["\\<\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`
-/** An HTML document as it is written out by #rewriteHtml: <html> (with attributes), <head>, and the CSP first in it. */
-const BEGINS_WITH_CSP = /^<!DOCTYPE html><html(?: [^\s"=>]+="[^"]*")*><head><meta http-equiv="Content-Security-Policy" /
+/**
+ * A document as it is written out by #rewriteHtml: <html> and <head> (with attributes, but no event
+ * handlers, and in XHTML perhaps with a prefix), and the CSP first in it.
+ */
+const BEGINS_WITH_CSP = (() => {
+  const prefix = `(?:[^\\s"'<>=/&:]+:)?` // not only of ASCII characters
+  const start = (name: string) => `<${prefix}${name}(?: (?!on)[^\\s"=>]+="[^"]*")*`
+  return new RegExp(`^(?:<!DOCTYPE html>)?${start('html')}>${start('head')}><${prefix}meta(?: xmlns="[^"]*")? http-equiv="Content-Security-Policy" `)
+})()
 /** The elements that have no end tag in HTML. */
 const VOID_ELEMENTS = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i
 /** Types of files that cannot hold scripts, whatever is in them: bitmap images, fonts, audio and video. */

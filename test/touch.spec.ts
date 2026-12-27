@@ -132,7 +132,8 @@ test.describe('swipes on a touch screen', () => {
     await expect(page.locator('.progress')).toHaveText(/^1 \//)
     await drag(page, 100, 400, 0, 0) // a tap on the left side still turns the page, once
     await expect(page.locator('.progress')).toHaveText(/^2 \//)
-    await drag(page, 700, 60, -200, 0) // a swipe that starts on a paragraph at the top edge of the page
+    const top = (await page.locator('.viewer').boundingBox())!.y
+    await drag(page, 700, top + 15, -200, 0) // a swipe that starts on a paragraph at the top edge of the page, right under the toolbar
     await expect(page.locator('.progress')).toHaveText(/^1 \//)
 
     // Zoomed in with a pinch, a drag pans the zoomed page instead of turning it.

@@ -14,10 +14,15 @@ interface Entry {
 export class ZipReader {
   readonly #blob: Blob
   readonly #entries: Map<string, Entry>
+  /** The entries by their normalized names. */
+  readonly #normalized: Map<string, Entry>
+  /** What has been found (or not) for the names that are not in #entries: a name is normalized once, however often it is asked for. */
+  readonly #found = new Map<string, Entry | undefined>()
 
   private constructor(blob: Blob, entries: Map<string, Entry>) {
     this.#blob = blob
     this.#entries = entries
+    this.#normalized = new Map([...entries].map(([name, entry]) => [normalize(name), entry]))
   }
 
   static async open(blob: Blob): Promise<ZipReader> {
@@ -49,16 +54,24 @@ export class ZipReader {
   }
 
   has(name: string): boolean {
-    return this.#entries.has(name)
+    return !!this.#entry(name)
   }
 
   /** Uncompressed size in bytes (0 if not found). */
   size(name: string): number {
-    return this.#entries.get(name)?.size ?? 0
+    return this.#entry(name)?.size ?? 0
+  }
+
+  /** The entry of that name, or else one whose name only differs in how it is written: see normalize(). */
+  #entry(name: string): Entry | undefined {
+    const entry = this.#entries.get(name)
+    if (entry) return entry
+    if (!this.#found.has(name)) this.#found.set(name, this.#normalized.get(normalize(name)))
+    return this.#found.get(name)
   }
 
   async read(name: string, type = ''): Promise<Blob> {
-    const entry = this.#entries.get(name)
+    const entry = this.#entry(name)
     if (!entry) throw new Error(`Not found in ZIP: ${name}`)
     const header = await view(this.#blob, entry.offset, entry.offset + 30)
     if (header.getUint32(0, true) !== 0x04034b50) throw new Error(`Broken ZIP entry: ${name}`)
@@ -86,6 +99,13 @@ export class ZipReader {
     throw new Error(`Unsupported ZIP compression method ${entry.method}: ${name}`)
   }
 }
+
+/**
+ * A name as the references in a book most likely write it. Archives made on a Mac can have the
+ * names in decomposed characters (が as か and a mark), and those of old tools for Windows "\"
+ * between the folders.
+ */
+const normalize = (name: string) => name.replaceAll('\\', '/').normalize('NFC')
 
 async function view(blob: Blob, start: number, end: number): Promise<DataView> {
   return new DataView(await blob.slice(start, end).arrayBuffer())

@@ -100,11 +100,14 @@ const SEEK_KEYS: Record<string, 'goLeft' | 'goRight' | 'prev' | 'next' | undefin
   PageDown: 'next',
 }
 
-/** A row of the settings panel: radio buttons named after the setting, one per value. No row for a setting without values. */
+/**
+ * A row of the settings panel: radio buttons named after the setting, one per value. No row for a setting without values.
+ * `--columns` is for a narrow screen, where they are put in columns of one width: more than four do not fit in a line.
+ */
 const choices = (name: keyof ReaderSettings, label: string, options: [value: string | number, label: string, style?: string][]) => !options.length ? '' : `
   <div class="row">
     <span>${label}</span>
-    <span class="choices" role="radiogroup" aria-label="${label}">
+    <span class="choices" role="radiogroup" aria-label="${label}" style="--columns:${options.length > 4 ? 3 : options.length}">
       ${options.map(([value, text, style = '']) => `<label><input type="radio" name="${name}" value="${escapeHtml(value)}"><span style="${style}">${escapeHtml(text)}</span></label>`).join('')}
     </span>
   </div>`
@@ -177,6 +180,7 @@ const STYLE = `
      taking it, a swipe that began at the top of the page moved the slider, and the place was lost. */
   .epub-reader .seek {
     --thumb: 28px; /* a dot of 12px, with room around it for a finger */
+    --gap: inset 0 0 0 2px var(--bg); /* keeps the dot apart from the text of the page, which can be right under it */
     /* Between the places where the middle of the thumb is at the start and at the end: half a thumb in from the ends. */
     --stops: transparent calc(var(--thumb) / 2), var(--fg) 0, var(--fg) calc(var(--thumb) / 2 + var(--progress, 0) * (100% - var(--thumb))), transparent 0;
     --fill: linear-gradient(to right, var(--stops));
@@ -189,16 +193,16 @@ const STYLE = `
   .epub-reader .seek::-moz-range-track { height: 2px; background: var(--fill); }
   .epub-reader .seek::-webkit-slider-thumb {
     -webkit-appearance: none; box-sizing: border-box; width: var(--thumb); height: var(--thumb); margin-top: calc(1px - var(--thumb) / 2);
-    border: 8px solid transparent; border-radius: 50%; background: var(--fg) padding-box; cursor: pointer; pointer-events: auto;
+    border: 6px solid transparent; border-radius: 50%; background: var(--fg) padding-box; box-shadow: var(--gap); cursor: pointer; pointer-events: auto;
   }
   .epub-reader .seek::-moz-range-thumb {
     box-sizing: border-box; width: var(--thumb); height: var(--thumb);
-    border: 8px solid transparent; border-radius: 50%; background: var(--fg) padding-box; cursor: pointer; pointer-events: auto;
+    border: 6px solid transparent; border-radius: 50%; background: var(--fg) padding-box; box-shadow: var(--gap); cursor: pointer; pointer-events: auto;
   }
   /* The focus is shown on the thumb: the box of the slider is as wide as the toolbar. */
   .epub-reader .toolbar .seek:focus-visible { outline: none; }
-  .epub-reader .seek:focus-visible::-webkit-slider-thumb { border-color: var(--hover); }
-  .epub-reader .seek:focus-visible::-moz-range-thumb { border-color: var(--hover); }
+  .epub-reader .seek:focus-visible::-webkit-slider-thumb { border-color: var(--line); }
+  .epub-reader .seek:focus-visible::-moz-range-thumb { border-color: var(--line); }
   .epub-reader :is(.toolbar > :is(button, select, a, label), summary, .panel button) {
     box-sizing: border-box; padding: 6px 10px; border: 0; border-radius: 8px;
     background: none; color: inherit; font: inherit; text-decoration: none; white-space: nowrap; cursor: pointer;
@@ -209,6 +213,7 @@ const STYLE = `
   .epub-reader details[open] > summary { background: var(--hover); }
   .epub-reader .toolbar :focus-visible,
   .epub-reader .choices :focus-visible + span { outline: 2px solid var(--fg); outline-offset: -2px; }
+  .epub-reader .choices :focus-visible + span { outline-offset: 2px; } /* outside: the choice made is dark, or has a ring, inside */
   .epub-reader summary { list-style: none; user-select: none; }
   .epub-reader summary::-webkit-details-marker { display: none; }
   /* Text in the toolbar: the title, the progress, and what the app adds (e.g. a status). */
@@ -218,8 +223,9 @@ const STYLE = `
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
     text-align: center; font-weight: 600; letter-spacing: 0.02em;
   }
-  .epub-reader .progress { opacity: 0.7; font-variant-numeric: tabular-nums; }
+  .epub-reader .progress { opacity: 0.85; font-variant-numeric: tabular-nums; }
   /* On a narrow screen the room goes to the title; the bar under the toolbar shows the same. */
+  @media (max-width: 480px) { .epub-reader .percent { display: none; } } /* for browsers without container queries */
   @container (max-width: 480px) { .epub-reader .percent { display: none; } }
   .epub-reader .panel {
     position: absolute; top: calc(100% + 6px); z-index: 1; /* over the thumb of the slider, which reaches as far down */
@@ -232,7 +238,7 @@ const STYLE = `
   .epub-reader details[open] > .panel { animation: epub-reader-menu 0.12s ease-out; }
   @media (prefers-reduced-motion: reduce) { .epub-reader details[open] > .panel { animation: none; } }
   .epub-reader .toc .panel { left: 8px; }
-  .epub-reader .settings .panel { right: 8px; display: grid; gap: 14px; width: min(34em, 100% - 16px); padding: 16px; }
+  .epub-reader .settings .panel { right: 8px; --choice: 32px; display: grid; gap: 12px 16px; width: min(38em, 100% - 16px); padding: 16px; }
   .epub-reader .toc-list button {
     display: block; width: 100%; padding-left: calc(10px + var(--depth) * 1em); text-align: start; white-space: normal;
   }
@@ -244,22 +250,47 @@ const STYLE = `
   .epub-reader[data-layout='pre-paginated'] .only-reflowable,
   .epub-reader[data-layout='reflowable'] .only-pre-paginated,
   .epub-reader[data-writing='vertical'] .not-vertical { display: none; }
-  .epub-reader .row { display: grid; grid-template-columns: 5.5em 1fr; align-items: center; }
-  .epub-reader .settings [hidden] { display: none; } /* rows and choices that would do nothing */
-  .epub-reader .row > :first-child { opacity: 0.7; }
-  .epub-reader .choices { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .epub-reader .row { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); }
+  .epub-reader .row > :first-child { opacity: 0.85; line-height: var(--choice); } /* level with the first line of the choices */
+  .epub-reader .choices { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .epub-reader .choices label { position: relative; display: flex; }
+  .epub-reader .settings [hidden] { display: none; } /* rows and choices that would do nothing */
   .epub-reader .choices :is(label > span, button) {
-    padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px;
+    box-sizing: border-box; display: flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--choice);
+    padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; text-align: center;
     transition: background-color 0.15s, border-color 0.15s, color 0.15s;
   }
   /* The choice made: in the colors of the page, the other way round. */
   .epub-reader .choices input:checked + span { border-color: var(--fg); background-color: var(--fg); color: var(--bg); }
-  /* A theme is shown in its own colors, so the one chosen has a ring around it instead. */
-  .epub-reader .choices input:checked + span[style*='background'] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--fg); }
+  /* A theme is shown in its own colors, so the one chosen has a ring instead ("system", of no color of its own, as well). */
+  .epub-reader .choices input[name='theme']:checked + span { background-color: transparent; color: inherit; box-shadow: inset 0 0 0 1.5px var(--fg); }
   /* The radio button itself is invisible and covers its label. */
   .epub-reader .choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
   .epub-reader .font-size { min-width: 2.5em; text-align: center; font-variant-numeric: tabular-nums; }
+  /* Larger for a finger. */
+  @media (pointer: coarse) {
+    .epub-reader .settings .panel { --choice: 40px; }
+    .epub-reader :is(.toolbar > :is(button, select, a, label), summary) { padding-block: 10px; }
+  }
+  /* On a narrow screen, the choices of a row that take two lines are in line with one another. */
+  @container (max-width: 520px) {
+    .epub-reader .settings .panel { gap: 10px; padding: 12px; }
+    .epub-reader .choices[role] { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); }
+    .epub-reader .choices :is(label > span, button) { flex-grow: 1; padding-inline: 2px; }
+  }
+  @container (max-width: 374px) {
+    .epub-reader .settings .panel { gap: 6px; padding-block: 8px; }
+    .epub-reader .row { grid-template-columns: minmax(0, 1fr); }
+    .epub-reader .row > :first-child { line-height: 1.5; }
+  }
+  /* On a low one (a phone on its side), two rows are side by side, with their names above: all of the menu can be seen at once. */
+  @container (min-width: 640px) and (max-height: 440px) {
+    .epub-reader .settings .panel { --choice: 34px; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; width: min(50em, 100% - 16px); padding: 8px 12px; }
+    .epub-reader .row { grid-template-columns: minmax(0, 1fr); align-content: start; }
+    .epub-reader .row > :first-child { line-height: 1.5; }
+    .epub-reader .choices { gap: 4px; }
+    .epub-reader .choices label > span { min-width: 40px; padding-inline: 4px; }
+  }
   .epub-reader .viewer { position: relative; flex: 1; min-height: 0; }
   /* While a menu is open, a cover over the page takes the click that closes it: clicks on the page
      itself stay inside its iframe, and would also turn the page. */
@@ -275,14 +306,21 @@ export class EpubReader {
   /** The toolbar element; add your own buttons or links to it. */
   readonly toolbar: HTMLElement
   readonly viewer: EpubViewer
-  #book?: Book
+  /**
+   * The books that are not closed yet, with the keys of their saved positions: the one shown, and
+   * those that are being opened. More than one when open() is called again before the book is ready.
+   */
+  readonly #books = new Map<Book, string>()
+  /** How many of them are on their way to the screen. */
+  #loading = 0
+  /** The book that the toolbar tells of. */
+  #described?: Book
   readonly #root: HTMLElement
   readonly #storage: ReaderOptions['storage']
   readonly #storageKey: string
   readonly #fontSizeSteps: FontSizeSteps
   readonly #systemDark = matchMedia('(prefers-color-scheme: dark)')
   #settings: ReaderSettings
-  #positionKey = ''
   /** The latest call of open(). */
   #opening?: Promise<Book>
   /** The document of the section shown (of a fixed-layout book: of one of its pages). */
@@ -294,9 +332,12 @@ export class EpubReader {
   /**
    * Marks the root while a menu is open, for the cover over the page. From the `open` attribute
    * itself: the toggle event comes too late for a click that follows right after the menu opens.
+   * A menu does not stay open in a toolbar that is hidden: it would go on keeping the keys from
+   * turning pages, and nothing on the screen would tell why.
    */
   readonly #menuObserver = new MutationObserver(() => {
-    this.#root.classList.toggle('menu-open', !!this.toolbar.querySelector('details[open]'))
+    if (this.toolbar.hidden) this.#closeMenus()
+    this.#root.classList.toggle('menu-open', this.menuOpen)
   })
   /** The width of the page changes which widths can be chosen. */
   readonly #widthObserver = new ResizeObserver(() => this.#fitChoices())
@@ -327,14 +368,14 @@ export class EpubReader {
     this.viewer.addEventListener('relocate', (e) => {
       const { index, page, pages, fraction, rtl } = e.detail
       // The pages of the section. A fixed-layout book has one page to a section, so there the sections are counted.
-      const book = this.#book!
+      const book = this.book!
       const fixed = book.metadata.layout === 'pre-paginated'
-      this.#shown = [fraction, fixed ? `${index + 1} / ${book.sections.length}` : `${page + 1} / ${pages}`]
+      this.#shown = [fraction, fixed ? `${pagesOf(book, index + 1)} / ${pagesOf(book)}` : `${page + 1} / ${pages}`]
       this.#showProgress(...this.#shown)
       // The slider goes the way the pages do: from the right for a book read from right to left.
       Object.assign(this.#part<HTMLInputElement>('seek'), { value: String(fraction), dir: rtl ? 'rtl' : 'ltr', hidden: false })
       this.#markCurrent(index)
-      this.#save(`position:${this.#positionKey}`, this.viewer.location)
+      this.#save(`position:${this.#books.get(book)}`, this.viewer.location)
       // For the settings shown: a spread does nothing for vertical text, whose page is as wide as the screen already.
       const vertical = !fixed && this.#page?.defaultView?.getComputedStyle(this.#page.documentElement).writingMode.startsWith('vertical')
       root.dataset.writing = vertical ? 'vertical' : 'horizontal'
@@ -349,7 +390,7 @@ export class EpubReader {
     this.toolbar.addEventListener('toggle', this.#onToggle, true) // toggle does not bubble
     this.toolbar.addEventListener('submit', (e) => e.preventDefault()) // Enter in the settings form
     doc.addEventListener('click', this.#dismiss)
-    this.#menuObserver.observe(this.toolbar, { attributeFilter: ['open'], subtree: true })
+    this.#menuObserver.observe(this.toolbar, { attributeFilter: ['open', 'hidden'], subtree: true })
     this.#systemDark.addEventListener('change', this.#apply) // follow the OS while theme is "system"
     this.setChoices({ ...DEFAULT_CHOICES, ...offered })
     this.#widthObserver.observe(this.#part('viewer'))
@@ -358,7 +399,15 @@ export class EpubReader {
 
   /** The book being shown. */
   get book(): Book | undefined {
-    return this.#book
+    return this.viewer.book
+  }
+
+  /**
+   * Whether a menu of the toolbar (the table of contents, or the settings) is open. The keys do not
+   * turn pages meanwhile: for keys of your own that should not work either. Hiding the toolbar closes it.
+   */
+  get menuOpen(): boolean {
+    return !!this.toolbar.querySelector('details[open]')
   }
 
   get settings(): Readonly<ReaderSettings> {
@@ -442,29 +491,44 @@ export class EpubReader {
       book.destroy()
       return this.#opening ?? book
     }
-    // The book before is kept until this one is on the screen: if it cannot be shown, that one stays.
-    const before = { book: this.#book, key: this.#positionKey }
-    this.#book = book
     // A File is told by its name, not by `instanceof`: one dropped on the page comes from the iframe's realm.
     const name = typeof source === 'string' || source instanceof URL ? String(source) : (source as Partial<File>).name
     // Not all of a name of any length: it is the book's to choose, and the storage is not the reader's alone to fill.
-    this.#positionKey = key ?? (book.metadata.identifier || name || book.metadata.title).slice(0, 200)
+    const positionKey = key ?? (book.metadata.identifier || name || book.metadata.title).slice(0, 200)
+    this.#books.set(book, positionKey)
+    this.#loading++
     // What is saved may not be a position (it is not ours alone to write): such a thing is not used.
-    const saved = this.#load<BookLocation>(`position:${this.#positionKey}`)
+    const saved = this.#load<BookLocation>(`position:${positionKey}`)
     try {
       await this.viewer.open(book, location ?? (typeof saved?.index === 'number' && typeof saved.progress === 'number' ? saved : undefined))
-    } catch (error) {
-      book.destroy()
-      if (this.#book === book) [this.#book, this.#positionKey] = [before.book, before.key]
-      throw error
+    } finally {
+      // The books before are kept while another one is on its way: if it cannot be shown, the one on
+      // the screen stays. With none on its way, the book of the viewer is the one on the screen.
+      const settled = --this.#loading === 0
+      if (settled) this.#closeOthers()
+      if (settled || this.viewer.book === book) this.#describe(this.viewer.book)
     }
-    before.book?.destroy()
-    if (!isLatest()) return this.#opening ?? book
+    // Shown or not, the book of a later call is the one that is wanted, and will take its place.
+    return isLatest() ? book : (this.#opening ?? book)
+  }
+
+  /** Closes the books that are not the one of the viewer. */
+  #closeOthers(): void {
+    for (const book of this.#books.keys()) {
+      if (book === this.viewer.book) continue
+      this.#books.delete(book)
+      book.destroy()
+    }
+  }
+
+  /** Shows in the toolbar what there is to know of the book on the screen. */
+  #describe(book?: Book): void {
+    if (!book || book === this.#described) return
+    this.#described = book
     this.#part('title').textContent = book.metadata.title
     this.#root.dataset.layout = book.metadata.layout // for the settings shown
     this.#renderToc(book)
     if (this.viewer.location) this.#markCurrent(this.viewer.location.index)
-    return book
   }
 
   /** Removes the reader from `root` and releases the book. */
@@ -476,7 +540,8 @@ export class EpubReader {
     this.#widthObserver.disconnect()
     this.#opening = undefined // a book that is still being opened is not shown
     this.viewer.destroy()
-    this.#book?.destroy()
+    for (const book of this.#books.keys()) book.destroy()
+    this.#books.clear()
     this.#root.replaceChildren()
     this.#root.classList.remove('epub-reader', 'menu-open')
     for (const property of ['--bg', '--fg', '--progress', 'color-scheme']) this.#root.style.removeProperty(property)
@@ -546,12 +611,13 @@ export class EpubReader {
    * every section is one page: the pages of text are not known before a section is laid out.
    */
   #onInput = (e: Event): void => {
-    const book = this.#book
+    const { book } = this
     if (e.target !== this.#part('seek') || !book) return
     const fraction = Number((e.target as HTMLInputElement).value)
-    const count = book.sections.length
+    if (book.metadata.layout !== 'pre-paginated') return this.#showProgress(fraction)
+    const count = pagesOf(book)
     // The page that this much of the book ends on, as goTo({ fraction }) takes it.
-    this.#showProgress(fraction, book.metadata.layout === 'pre-paginated' ? `${Math.max(1, Math.ceil(fraction * count - 1e-6))} / ${count}` : undefined)
+    this.#showProgress(fraction, `${Math.max(1, Math.ceil(fraction * count - 1e-6))} / ${count}`)
   }
 
   /** A move that the user asked for in the toolbar. */
@@ -684,6 +750,10 @@ export class EpubReader {
     } catch {}
   }
 }
+
+/** The pages of a fixed-layout book, among its first `end` sections: those that are part of the reading order, as they are counted for the progress. */
+const pagesOf = (book: Book, end = book.sections.length): number =>
+  book.sections.slice(0, end).filter((section) => section.linear).length
 
 /** localStorage, where the browser lets the page use it (not in some private modes or sandboxed frames). */
 function defaultStorage(): Storage | null {
